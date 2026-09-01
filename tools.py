@@ -5,6 +5,8 @@ and assess the severity of symptoms using keyword matching.
 No external libraries are used - plain Python only.
 """
 
+from langchain_core.tools import tool
+
 
 # Dictionary mapping symptom keywords to possible diseases
 SYMPTOM_DISEASE_MAP = {
@@ -62,6 +64,12 @@ def symptom_to_disease(symptoms: str) -> str:
     return f"Possible conditions based on your symptoms: {disease_string}"
 
 
+@tool
+def symptom_to_disease_tool(symptoms: str) -> str:
+    """Use this tool when the user describes symptoms and you need possible conditions. Input should be a comma-separated symptom list."""
+    return symptom_to_disease(symptoms)
+
+
 # Lists of severity keywords for assessment
 HIGH_SEVERITY_KEYWORDS = [
     "chest pain",
@@ -116,6 +124,12 @@ def assess_severity(symptoms: str) -> str:
 
     # Default to LOW severity
     return "LOW – Monitor symptoms at home. Rest well and stay hydrated."
+
+
+@tool
+def assess_severity_tool(symptoms: str) -> str:
+    """Use this tool to determine whether symptoms look low, moderate, or high urgency. Input should be a symptom list."""
+    return assess_severity(symptoms)
 
 
 # Test the functions with sample input

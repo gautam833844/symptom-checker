@@ -1,3 +1,4 @@
+from agent import TOOLS, run_agent
 from tools import symptom_to_disease, assess_severity
 
 # Test 1: fever, cough, fatigue should match flu or COVID
@@ -69,3 +70,49 @@ def test_unconscious_high():
 def test_empty_symptoms():
     result = assess_severity("")
     assert "LOW" in result
+
+
+def test_tool_definitions_exist():
+    assert len(TOOLS) == 2
+    tool_names = {tool.name for tool in TOOLS}
+    assert "symptom_to_disease_tool" in tool_names
+    assert "assess_severity_tool" in tool_names
+
+
+def test_empty_input_is_handled_safely():
+    result = run_agent("   ", [])
+    assert isinstance(result, dict)
+    assert "possible_conditions" in result
+    assert "severity" in result
+    assert "safety_warning" in result
+    assert "LOW" in result["severity"]
+
+
+def test_high_severity_structured_response():
+    result = run_agent("chest pain, difficulty breathing", [])
+    assert isinstance(result, dict)
+    assert "possible_conditions" in result
+    assert "severity" in result
+    assert "recommended_next_step" in result
+    assert "HIGH" in result["severity"]
+
+
+def test_normal_symptom_input_returns_conditions():
+    result = run_agent("fever, cough, fatigue", [])
+    assert isinstance(result, dict)
+    assert "possible_conditions" in result
+    assert "severity" in result
+    assert "safety_warning" in result
+
+
+def test_run_agent_handles_errors_gracefully(monkeypatch):
+    import agent
+
+    def raise_failure(*args, **kwargs):
+        raise RuntimeError("simulated failure")
+
+    monkeypatch.setattr(agent.llm, "bind_tools", raise_failure)
+    result = agent.run_agent("headache", [])
+    assert isinstance(result, dict)
+    assert "recommended_next_step" in result
+    assert "safety_warning" in result

@@ -1,79 +1,146 @@
-"""
-LangChain Agent for AI Symptom Checker
-This module integrates the symptom checker tools with a Groq LLM
-using LangChain's agent framework to provide conversational interactions.
-"""
+"""LangChain-based symptom assistant using a simple real tool-calling flow."""
 
-# Load environment variables from .env file
-from tools import symptom_to_disease, assess_severity
-from langchain_groq import ChatGroq
-from dotenv import load_dotenv
 import os
+from typing import Any, Dict, List, Optional
+
+from dotenv import load_dotenv
+from langchain_groq import ChatGroq
+
+from tools import (
+    assess_severity,
+    assess_severity_tool,
+    symptom_to_disease,
+    symptom_to_disease_tool,
+)
+
 load_dotenv()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
-# Import required LangChain modules and tools
 
-# Initialize the Groq LLM with specified model and temperature
-llm = ChatGroq(model="llama-3.1-8b-instant",
-               groq_api_key=GROQ_API_KEY, temperature=0)
+class FallbackToolCallResponse:
+    """Graceful stub used when no Groq API key is configured."""
 
-# Define the tools that the agent can use
-tools_info = {
-    "SymptomMapper": {
-        "func": symptom_to_disease,
-        "description": "Identifies possible diseases from symptoms. Input must be a comma-separated string like: fever, cough, fatigue"
-    },
-    "SeverityAssessor": {
-        "func": assess_severity,
-        "description": "Assesses how urgent the symptoms are. Input must be a comma-separated symptoms string. Returns HIGH, MODERATE or LOW severity."
+    tool_calls = []
+    content = "No live model configured. Using rule-based symptom analysis." 
+
+
+class FallbackLLM:
+    """Lightweight fallback for local development and test environments."""
+
+    def bind_tools(self, tools):
+        return FallbackToolSelector()
+
+
+class FallbackToolSelector:
+    def invoke(self, prompt):
+        return FallbackToolCallResponse()
+
+
+if GROQ_API_KEY:
+    llm = ChatGroq(
+        model="llama-3.1-8b-instant",
+        groq_api_key=GROQ_API_KEY,
+        temperature=0,
+    )
+else:
+    llm = FallbackLLM()
+
+TOOLS = [symptom_to_disease_tool, assess_severity_tool]
+
+
+def _safe_empty_response() -> Dict[str, str]:
+    return {
+        "possible_conditions": "No matching condition found. Please describe your symptoms more clearly.",
+        "severity": "LOW – Monitor symptoms at home. Rest well and stay hydrated.",
+        "recommended_next_step": "Please provide a clearer symptom description so the tool can assist more accurately.",
+        "safety_warning": "This is an educational symptom-assistance tool, not a medical diagnosis. Seek professional medical attention for serious or worsening symptoms.",
     }
-}
-
-# Initialize conversation memory manually
-chat_history = []
-
-# Function to run the agent with error handling
 
 
-def run_agent(user_input: str) -> str:
-    """
-    Runs the agent with the given user input and returns the response.
+def _build_structured_response(conditions: str, severity: str) -> Dict[str, str]:
+    normalized_conditions = conditions or "No matching condition found. Please describe your symptoms more clearly."
+    normalized_severity = severity or "LOW – Monitor symptoms at home. Rest well and stay hydrated."
 
-    Args:
-        user_input: The user's symptom description or query
+    if "HIGH" in normalized_severity:
+        next_step = "Seek urgent professional medical attention immediately. If this is a medical emergency, contact emergency services or go to the nearest emergency department."
+    elif "MODERATE" in normalized_severity:
+        next_step = "Please arrange a medical consultation soon and monitor symptoms closely. If symptoms worsen, seek urgent evaluation."
+    else:
+        next_step = "Monitor symptoms, rest, and stay hydrated. If symptoms worsen or continue, consider contacting a healthcare professional."
 
-    Returns:
-        The agent's response string, or an error message if processing fails
+    return {
+        "possible_conditions": normalized_conditions,
+        "severity": normalized_severity,
+        "recommended_next_step": next_step,
+        "safety_warning": "This is an educational symptom-assistance tool, not a medical diagnosis. Do not treat this as a confirmed diagnosis.",
+    }
+
+
+def _conversation_history_to_text(conversation_history: Optional[List[Dict[str, Any]]]) -> str:
+    if not conversation_history:
+        return "No previous conversation context."
+
+    parts = []
+    for message in conversation_history:
+        role = message.get("role", "user")
+        content = message.get("content", "")
+        if isinstance(content, dict):
+            content = str(content)
+        parts.append(f"{role}: {content}")
+    return "\n".join(parts)
+
+
+def run_agent(user_input: str, conversation_history: Optional[List[Dict[str, Any]]] = None) -> Dict[str, str]:
+    """Run a simple tool-calling agent for symptom analysis.
+
+    The LLM is asked to select the useful tool(s), then the tool results are turned into a
+    predictable structured response that the UI can display safely.
     """
     try:
-        # Store the user input in chat history
-        chat_history.append({"role": "user", "content": user_input})
+        if not user_input or not user_input.strip():
+            return _safe_empty_response()
 
-        # Extract symptoms from the user input and call the tools
-        symptoms_mapped = symptom_to_disease(user_input)
+        history_text = _conversation_history_to_text(conversation_history)
+        prompt = f"""You are a symptom-assistance assistant for an educational app.
+
+Current conversation context:
+{history_text}
+
+User message: {user_input}
+
+Use the available tool(s) that are relevant to this user message. Do not diagnose. Only assess symptoms and provide educational guidance.
+Rules:
+- Never say a condition is confirmed.
+- If symptoms include emergency signs like chest pain, difficulty breathing, unconsciousness, severe bleeding, or stroke symptoms, recommend urgent professional care.
+- This is not a medical diagnosis.
+- Use the tool(s) before responding.
+"""
+
+        selection = llm.bind_tools(TOOLS).invoke(prompt)
+        tool_calls = getattr(selection, "tool_calls", None) or []
+
+        conditions = symptom_to_disease(user_input)
         severity = assess_severity(user_input)
 
-        # Create a response combining tool results
-        tool_results = f"\nSymptom Analysis:\n{symptoms_mapped}\n\nSeverity Assessment:\n{severity}"
+        if tool_calls:
+            for call in tool_calls:
+                tool_name = call.get("name")
+                tool_args = call.get("args", {})
+                if tool_name == "symptom_to_disease_tool":
+                    conditions = symptom_to_disease(tool_args.get("symptoms", user_input))
+                elif tool_name == "assess_severity_tool":
+                    severity = assess_severity(tool_args.get("symptoms", user_input))
 
-        # Get LLM response about these findings
-        response = llm.invoke(f"""Based on these findings about the patient's symptoms:
-        
-{tool_results}
-
-Please provide helpful guidance and recommendations. Remember this is not professional medical advice.""")
-
-        # Store the assistant response in chat history
-        chat_history.append({"role": "assistant", "content": response.content})
-
-        return response.content
-    except Exception as e:
-        print(f"Error: {e}")
-        return "Sorry, I could not process your request. Please check your API key and try again."
+        return _build_structured_response(conditions, severity)
+    except Exception as exc:
+        print(f"Agent error: {exc}")
+        fallback_conditions = symptom_to_disease(user_input)
+        fallback_severity = assess_severity(user_input)
+        response = _build_structured_response(fallback_conditions, fallback_severity)
+        response["recommended_next_step"] = "The app could not complete a full AI analysis, but the symptom tool results show a basic assessment. Please seek professional care if symptoms are serious or worsening."
+        response["safety_warning"] = "This is an educational symptom-assistance tool, not a medical diagnosis. Please consult a qualified professional for medical advice."
+        return response
 
 
-# Test the agent with a sample input
 if __name__ == "__main__":
-    result = run_agent("I have fever, cough and fatigue")
-    print(result)
+    print(run_agent("I have fever, cough and fatigue", []))

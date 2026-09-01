@@ -1,6 +1,15 @@
 import streamlit as st
 from agent import run_agent
 
+
+def render_response(response):
+    """Render either a dict payload or a plain string response."""
+    if isinstance(response, dict):
+        st.json(response)
+    else:
+        st.markdown(str(response))
+
+
 # Configure the Streamlit page
 st.set_page_config(page_title="AI Symptom Checker",
                    page_icon="🩺", layout="centered")
@@ -30,7 +39,10 @@ if "messages" not in st.session_state:
 # Display all past messages
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+        if isinstance(msg.get("content"), dict):
+            st.json(msg["content"])
+        else:
+            st.markdown(str(msg["content"]))
 
 # Get user input from chat input box
 user_input = st.chat_input(
@@ -48,9 +60,8 @@ if user_input is not None:
     # Display assistant message with spinner
     with st.chat_message("assistant"):
         with st.spinner("Analyzing your symptoms..."):
-            response = run_agent(user_input)
-        st.markdown(response)
+            response = run_agent(user_input, st.session_state.messages)
+        render_response(response)
 
     # Append assistant message to chat history
-    st.session_state.messages.append(
-        {"role": "assistant", "content": response})
+    st.session_state.messages.append({"role": "assistant", "content": response})
